@@ -122,7 +122,7 @@ const PILOT_EXTRA_DEPTH_BOUNDS = { (millimeter) : [0, 0, 100] } as LengthBoundSp
 // Counterbore size: added to the head diameter and head height, or entered exactly.
 const MICRO_CBORE_DIAMETER_OFFSET_BOUNDS = { (millimeter) : [0, 0.5, 50] } as LengthBoundSpec;
 // A negative depth offset lets the head stick out. The limit is the tallest head in the kit.
-const MICRO_CBORE_DEPTH_OFFSET_BOUNDS = { (millimeter) : [-1, 0.2, 100] } as LengthBoundSpec;
+const MICRO_CBORE_DEPTH_OFFSET_BOUNDS = { (millimeter) : [-1, 0.5, 100] } as LengthBoundSpec;
 const MICRO_CBORE_DIAMETER_BOUNDS = { (millimeter) : [0.5, 3, 100] } as LengthBoundSpec;
 const MICRO_CBORE_DEPTH_BOUNDS = { (millimeter) : [0.05, 1, 100] } as LengthBoundSpec;
 
