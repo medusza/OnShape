@@ -5,6 +5,7 @@ import(path : "onshape/std/cosmeticThreadUtils.fs", version : "2960.0");
 // M1 / M1.2 / M1.4 / M1.7 Phillips pan head self-tapping screw kit (1000 pieces).
 //
 // The underside of the head sits on the selected point, with the shank towards -Z.
+// With a counterbore, the point is the part surface and the screw drops to the counterbore floor.
 
 export enum MicroScrewItem
 {
@@ -24,6 +25,19 @@ export enum MicroScrewSize
     M1_4,
     annotation { "Name" : "M1.7" }
     M1_7
+}
+
+// How far the screw head sits in its counterbore
+export enum MicroHeadPosition
+{
+    annotation { "Name" : "Set by depth offset" }
+    BELOW,
+    annotation { "Name" : "Flush" }
+    FLUSH,
+    annotation { "Name" : "Half above surface" }
+    HALF,
+    annotation { "Name" : "Fully above surface" }
+    ABOVE
 }
 
 // Lengths supplied for M1 and M1.2
@@ -104,11 +118,17 @@ const MICRO_SPACING = 5; // mm between screws when creating the entire kit
 // Added to the pilot hole diameter. Use a positive value if printed holes come out too tight.
 const PILOT_ADJUSTMENT_BOUNDS = { (millimeter) : [-0.5, 0, 1] } as LengthBoundSpec;
 // Extra pilot hole depth below the point of the screw.
-const PILOT_EXTRA_DEPTH_BOUNDS = { (millimeter) : [0, 0.5, 100] } as LengthBoundSpec;
+const PILOT_EXTRA_DEPTH_BOUNDS = { (millimeter) : [0, 0, 100] } as LengthBoundSpec;
+// Counterbore size: added to the head diameter and head height, or entered exactly.
+const MICRO_CBORE_DIAMETER_OFFSET_BOUNDS = { (millimeter) : [0, 0.5, 50] } as LengthBoundSpec;
+// A negative depth offset lets the head stick out. The limit is the tallest head in the kit.
+const MICRO_CBORE_DEPTH_OFFSET_BOUNDS = { (millimeter) : [-1, 0.2, 100] } as LengthBoundSpec;
+const MICRO_CBORE_DIAMETER_BOUNDS = { (millimeter) : [0.5, 3, 100] } as LengthBoundSpec;
+const MICRO_CBORE_DEPTH_BOUNDS = { (millimeter) : [0.05, 1, 100] } as LengthBoundSpec;
 
 annotation { "Feature Type Name" : "Micro screw kit",
         "Feature Name Template" : "#itemName",
-        "Feature Type Description" : "Creates M1 to M1.7 Phillips pan head self-tapping screws, with optional pilot holes." }
+        "Feature Type Description" : "Creates M1 to M1.7 Phillips pan head self-tapping screws, with optional counterbored pilot holes." }
 export const microScrewKit = defineFeature(function(context is Context, id is Id, definition is map)
     precondition
     {
@@ -163,6 +183,41 @@ export const microScrewKit = defineFeature(function(context is Context, id is Id
 
                 annotation { "Name" : "Extra depth" }
                 isLength(definition.pilotExtraDepth, PILOT_EXTRA_DEPTH_BOUNDS);
+
+                annotation { "Name" : "Counterbore", "Default" : false }
+                definition.counterbore is boolean;
+
+                if (definition.counterbore)
+                {
+                    annotation { "Name" : "Enter exact size", "Default" : false }
+                    definition.cboreExact is boolean;
+
+                    if (definition.cboreExact)
+                    {
+                        annotation { "Name" : "Counterbore diameter" }
+                        isLength(definition.cboreDiameter, MICRO_CBORE_DIAMETER_BOUNDS);
+
+                        annotation { "Name" : "Counterbore depth" }
+                        isLength(definition.cboreDepth, MICRO_CBORE_DEPTH_BOUNDS);
+                    }
+                    else
+                    {
+                        annotation { "Name" : "Head position", "Default" : MicroHeadPosition.BELOW }
+                        definition.headPosition is MicroHeadPosition;
+
+                        if (definition.headPosition != MicroHeadPosition.ABOVE)
+                        {
+                            annotation { "Name" : "Diameter offset from head" }
+                            isLength(definition.cboreDiameterOffset, MICRO_CBORE_DIAMETER_OFFSET_BOUNDS);
+                        }
+
+                        if (definition.headPosition == MicroHeadPosition.BELOW)
+                        {
+                            annotation { "Name" : "Depth offset from head" }
+                            isLength(definition.cboreDepthOffset, MICRO_CBORE_DEPTH_OFFSET_BOUNDS);
+                        }
+                    }
+                }
             }
         }
     }
@@ -175,6 +230,7 @@ export const microScrewKit = defineFeature(function(context is Context, id is Id
         const locations = getMicroScrewLocations(context, definition.locations, definition.flip);
         const screws = getMicroScrewList(definition);
         var holeTools = [];
+        var cboreTooSmall = false;
 
         for (var i = 0; i < size(locations); i += 1)
         {
@@ -184,24 +240,46 @@ export const microScrewKit = defineFeature(function(context is Context, id is Id
                 var cSys = locations[i];
                 cSys.origin = toWorld(cSys, vector(screw.x, screw.y, 0) * millimeter);
                 const screwId = id + ("location" ~ i) + ("screw" ~ j);
-                buildMicroScrew(context, screwId, screw, cSys, definition.cosmeticThreads);
 
+                var cbore = undefined;
                 if (definition.cutHoles)
                 {
-                    buildPilotTool(context, screwId, screw, cSys, definition.pilotAdjustment, definition.pilotExtraDepth);
+                    if (definition.counterbore)
+                    {
+                        cbore = getMicroCounterbore(definition, screw.dims);
+                        cboreTooSmall = cboreTooSmall || (cbore != undefined && cbore.diameter < screw.dims.headDiameter * millimeter);
+                    }
+                    const holeDiameter = screw.dims.pilot * millimeter + definition.pilotAdjustment;
+                    if (cbore != undefined && cbore.diameter <= holeDiameter)
+                    {
+                        throw regenError("The counterbore must be wider than the screw hole.");
+                    }
+                    buildMicroHoleTool(context, screwId, cSys, holeDiameter, screw.length * millimeter + definition.pilotExtraDepth, cbore);
                     holeTools = append(holeTools, qCreatedBy(screwId + "pilotTool", EntityType.BODY));
                 }
+
+                // With a counterbore, the head sits on the counterbore floor instead of on the point.
+                if (cbore != undefined)
+                {
+                    cSys.origin = cSys.origin - cbore.depth * cSys.zAxis;
+                }
+                buildMicroScrew(context, screwId, screw, cSys, definition.cosmeticThreads);
             }
         }
 
         if (definition.cutHoles)
         {
             cutPilotHoles(context, id, qUnion(holeTools), definition.holeTargets);
+            if (cboreTooSmall)
+            {
+                reportFeatureWarning(context, id, "The counterbore is narrower than the screw head.");
+            }
         }
 
         const itemName = definition.item == MicroScrewItem.KIT ? "M1-M1.7 micro screw kit" : screws[0].name;
         setFeatureComputedParameter(context, id, { "name" : "itemName", "value" : itemName });
-    });
+    }, { "cutHoles" : false, "counterbore" : false, "cboreExact" : false,
+            "headPosition" : MicroHeadPosition.BELOW });
 
 // Returns the list of screws to build at each location.
 function getMicroScrewList(definition is map) returns array
@@ -393,24 +471,71 @@ function cutCrossRecess(context is Context, id is Id, dims is map)
     opDeleteBodies(context, id + "recessCleanUp", { "entities" : qCreatedBy(id + "recessSketch", EntityType.BODY) });
 }
 
-// Builds the cylinder that will be subtracted for one pilot hole. It starts level with the underside of the head.
-function buildPilotTool(context is Context, id is Id, screw is map, cSys is CoordSystem,
-    adjustment is ValueWithUnits, extraDepth is ValueWithUnits)
+// Returns the counterbore diameter and depth for one screw, or undefined if the head sits fully above the surface.
+function getMicroCounterbore(definition is map, dims is map)
 {
-    const pilotSketch = newSketchOnPlane(context, id + "pilotSketch", { "sketchPlane" : plane(cSys) });
-    skCircle(pilotSketch, "hole", {
-                "center" : vector(0, 0) * millimeter,
-                "radius" : (screw.dims.pilot * millimeter + adjustment) / 2
-            });
-    skSolve(pilotSketch);
+    if (definition.cboreExact)
+    {
+        return { "diameter" : definition.cboreDiameter, "depth" : definition.cboreDepth };
+    }
+    if (definition.headPosition == MicroHeadPosition.ABOVE)
+    {
+        return undefined;
+    }
 
-    opExtrude(context, id + "pilotTool", {
-                "entities" : qSketchRegion(id + "pilotSketch"),
-                "direction" : -cSys.zAxis,
-                "endBound" : BoundingType.BLIND,
-                "endDepth" : screw.length * millimeter + extraDepth
+    var depth = dims.headHeight * millimeter;
+    if (definition.headPosition == MicroHeadPosition.HALF)
+    {
+        depth = depth / 2;
+    }
+    else if (definition.headPosition == MicroHeadPosition.BELOW)
+    {
+        depth = depth + definition.cboreDepthOffset;
+        if (depth < 0.001 * millimeter)
+        {
+            return undefined; // the offset lifts the whole head out, so it rests on the surface
+        }
+    }
+    return { "diameter" : dims.headDiameter * millimeter + definition.cboreDiameterOffset, "depth" : depth };
+}
+
+// Builds the solid that will be subtracted for one hole. It starts at the selected point and runs along -Z.
+// "cbore" is undefined for a plain hole; "holeDepth" is measured from the underside of the head.
+function buildMicroHoleTool(context is Context, id is Id, cSys is CoordSystem, holeDiameter is ValueWithUnits,
+    holeDepth is ValueWithUnits, cbore)
+{
+    const zero = 0 * millimeter;
+    const holeRadius = holeDiameter / 2;
+    var points = [vector(zero, zero)];
+    var bottom = -holeDepth;
+    if (cbore != undefined)
+    {
+        bottom = -cbore.depth - holeDepth;
+        points = append(points, vector(cbore.diameter / 2, zero));
+        points = append(points, vector(cbore.diameter / 2, -cbore.depth));
+        points = append(points, vector(holeRadius, -cbore.depth));
+    }
+    else
+    {
+        points = append(points, vector(holeRadius, zero));
+    }
+    points = append(points, vector(holeRadius, bottom));
+    points = append(points, vector(zero, bottom));
+    points = append(points, vector(zero, zero));
+
+    // Half profile containing the hole axis: sketch X = local X, sketch Y = local Z.
+    const profile = newSketchOnPlane(context, id + "pilotSketch", {
+                "sketchPlane" : plane(cSys.origin, -yAxis(cSys), cSys.xAxis)
             });
-    opDeleteBodies(context, id + "pilotCleanUp", { "entities" : qCreatedBy(id + "pilotSketch", EntityType.BODY) });
+    skPolyline(profile, "outline", { "points" : points });
+    skSolve(profile);
+
+    opRevolve(context, id + "pilotTool", {
+                "entities" : qSketchRegion(id + "pilotSketch"),
+                "axis" : line(cSys.origin, cSys.zAxis),
+                "angleForward" : 360 * degree
+            });
+    opDeleteBodies(context, id + "pilotToolCleanUp", { "entities" : qCreatedBy(id + "pilotSketch", EntityType.BODY) });
 }
 
 // Subtracts all the pilot hole cylinders, and warns if they missed the selected parts.

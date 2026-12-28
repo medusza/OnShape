@@ -8,6 +8,7 @@ import(path : "onshape/std/cosmeticThreadUtils.fs", version : "2960.0");
 //   screw  - underside of head at Z = 0, shank towards -Z, head towards +Z
 //   nut    - Z = 0 to thickness
 //   washer - Z = 0 to thickness
+// With a counterbore, the selected point is the part surface and the screw drops to the counterbore floor.
 
 export enum KitItem
 {
@@ -29,6 +30,19 @@ export enum KitSize
     M3,
     annotation { "Name" : "M4" }
     M4
+}
+
+// How far the screw head sits in its counterbore
+export enum ScrewHeadPosition
+{
+    annotation { "Name" : "Set by depth offset" }
+    BELOW,
+    annotation { "Name" : "Flush" }
+    FLUSH,
+    annotation { "Name" : "Half above surface" }
+    HALF,
+    annotation { "Name" : "Fully above surface" }
+    ABOVE
 }
 
 // Lengths supplied for M2
@@ -84,24 +98,25 @@ const LENGTHS_M3_M4 = {
     };
 
 // Nominal dimensions in millimeters.
+// Clearance holes: ISO 273 medium fit.
 // Screws: ISO 4762. Nuts: ISO 4032 (maximum thickness). Washers: ISO 7089.
 const SIZES = {
         KitSize.M2 : {
-            "name" : "M2", "d" : 2, "pitch" : 0.4, "tapDrill" : 1.6,
+            "name" : "M2", "d" : 2, "pitch" : 0.4, "tapDrill" : 1.6, "clearance" : 2.4,
             "headDiameter" : 3.8, "headHeight" : 2, "hexKey" : 1.5, "socketDepth" : 1,
             "nutWidth" : 4, "nutHeight" : 1.6,
             "washerInner" : 2.2, "washerOuter" : 5, "washerThickness" : 0.3,
             "kitLengths" : [20, 16, 12, 10, 8, 6]
         },
         KitSize.M3 : {
-            "name" : "M3", "d" : 3, "pitch" : 0.5, "tapDrill" : 2.5,
+            "name" : "M3", "d" : 3, "pitch" : 0.5, "tapDrill" : 2.5, "clearance" : 3.4,
             "headDiameter" : 5.5, "headHeight" : 3, "hexKey" : 2.5, "socketDepth" : 1.3,
             "nutWidth" : 5.5, "nutHeight" : 2.4,
             "washerInner" : 3.2, "washerOuter" : 7, "washerThickness" : 0.5,
             "kitLengths" : [30, 20, 16, 12, 10, 6]
         },
         KitSize.M4 : {
-            "name" : "M4", "d" : 4, "pitch" : 0.7, "tapDrill" : 3.3,
+            "name" : "M4", "d" : 4, "pitch" : 0.7, "tapDrill" : 3.3, "clearance" : 4.5,
             "headDiameter" : 7, "headHeight" : 4, "hexKey" : 3, "socketDepth" : 2,
             "nutWidth" : 7, "nutHeight" : 3.2,
             "washerInner" : 4.3, "washerOuter" : 9, "washerThickness" : 0.8,
@@ -111,9 +126,20 @@ const SIZES = {
 
 const KIT_SPACING = 12; // mm between parts when creating the entire kit
 
+// Added to the clearance hole diameter. Use a positive value if printed holes come out too tight.
+const SCREW_HOLE_OFFSET_BOUNDS = { (millimeter) : [-1, 0, 5] } as LengthBoundSpec;
+// Extra hole depth below the tip of the screw.
+const SCREW_HOLE_EXTRA_DEPTH_BOUNDS = { (millimeter) : [0, 0, 100] } as LengthBoundSpec;
+// Counterbore size: added to the head diameter and head height, or entered exactly.
+const SCREW_CBORE_DIAMETER_OFFSET_BOUNDS = { (millimeter) : [0, 1.5, 50] } as LengthBoundSpec;
+// A negative depth offset lets the head stick out. The limit is the tallest head in the kit.
+const SCREW_CBORE_DEPTH_OFFSET_BOUNDS = { (millimeter) : [-4, 0.5, 100] } as LengthBoundSpec;
+const SCREW_CBORE_DIAMETER_BOUNDS = { (millimeter) : [0.5, 7, 100] } as LengthBoundSpec;
+const SCREW_CBORE_DEPTH_BOUNDS = { (millimeter) : [0.05, 3.5, 100] } as LengthBoundSpec;
+
 annotation { "Feature Type Name" : "Metric screw kit",
         "Feature Name Template" : "#itemName",
-        "Feature Type Description" : "Creates M2, M3 and M4 socket head cap screws, nuts and washers." }
+        "Feature Type Description" : "Creates M2, M3 and M4 socket head cap screws, nuts and washers, with optional counterbored holes." }
 export const metricScrewKit = defineFeature(function(context is Context, id is Id, definition is map)
     precondition
     {
@@ -149,10 +175,75 @@ export const metricScrewKit = defineFeature(function(context is Context, id is I
 
         annotation { "Name" : "Cosmetic threads", "Default" : true }
         definition.cosmeticThreads is boolean;
+
+        if (definition.item == KitItem.SCREW || definition.item == KitItem.KIT)
+        {
+            annotation { "Name" : "Cut screw holes", "Default" : false }
+            definition.cutHoles is boolean;
+
+            if (definition.cutHoles)
+            {
+                annotation { "Group Name" : "Screw holes", "Driving Parameter" : "cutHoles", "Collapsed By Default" : false }
+                {
+                    annotation { "Name" : "Parts to cut",
+                                "Filter" : EntityType.BODY && BodyType.SOLID && ModifiableEntityOnly.YES }
+                    definition.holeTargets is Query;
+
+                    annotation { "Name" : "Hole diameter offset" }
+                    isLength(definition.holeOffset, SCREW_HOLE_OFFSET_BOUNDS);
+
+                    annotation { "Name" : "Extra depth" }
+                    isLength(definition.holeExtraDepth, SCREW_HOLE_EXTRA_DEPTH_BOUNDS);
+
+                    annotation { "Name" : "Counterbore", "Default" : false }
+                    definition.counterbore is boolean;
+
+                    if (definition.counterbore)
+                    {
+                        annotation { "Name" : "Enter exact size", "Default" : false }
+                        definition.cboreExact is boolean;
+
+                        if (definition.cboreExact)
+                        {
+                            annotation { "Name" : "Counterbore diameter" }
+                            isLength(definition.cboreDiameter, SCREW_CBORE_DIAMETER_BOUNDS);
+
+                            annotation { "Name" : "Counterbore depth" }
+                            isLength(definition.cboreDepth, SCREW_CBORE_DEPTH_BOUNDS);
+                        }
+                        else
+                        {
+                            annotation { "Name" : "Head position", "Default" : ScrewHeadPosition.BELOW }
+                            definition.headPosition is ScrewHeadPosition;
+
+                            if (definition.headPosition != ScrewHeadPosition.ABOVE)
+                            {
+                                annotation { "Name" : "Diameter offset from head" }
+                                isLength(definition.cboreDiameterOffset, SCREW_CBORE_DIAMETER_OFFSET_BOUNDS);
+                            }
+
+                            if (definition.headPosition == ScrewHeadPosition.BELOW)
+                            {
+                                annotation { "Name" : "Depth offset from head" }
+                                isLength(definition.cboreDepthOffset, SCREW_CBORE_DEPTH_OFFSET_BOUNDS);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     {
+        const cutHoles = definition.cutHoles && (definition.item == KitItem.SCREW || definition.item == KitItem.KIT);
+        if (cutHoles && isQueryEmpty(context, definition.holeTargets))
+        {
+            throw regenError("Select the parts to cut screw holes in.", ["holeTargets"]);
+        }
+
         const locations = getLocations(context, definition.locations, definition.flip);
         const parts = getPartList(definition);
+        var holeTools = [];
+        var cboreTooSmall = false;
 
         for (var i = 0; i < size(locations); i += 1)
         {
@@ -162,13 +253,46 @@ export const metricScrewKit = defineFeature(function(context is Context, id is I
                 const partId = id + ("location" ~ i) + ("part" ~ j);
                 var cSys = locations[i];
                 cSys.origin = toWorld(cSys, vector(part.x, part.y, 0) * millimeter);
+
+                var cbore = undefined;
+                if (cutHoles && part.item == KitItem.SCREW)
+                {
+                    if (definition.counterbore)
+                    {
+                        cbore = getScrewCounterbore(definition, part.dims);
+                        cboreTooSmall = cboreTooSmall || (cbore != undefined && cbore.diameter < part.dims.headDiameter * millimeter);
+                    }
+                    const holeDiameter = part.dims.clearance * millimeter + definition.holeOffset;
+                    if (cbore != undefined && cbore.diameter <= holeDiameter)
+                    {
+                        throw regenError("The counterbore must be wider than the screw hole.");
+                    }
+                    buildScrewHoleTool(context, partId, cSys, holeDiameter, part.length * millimeter + definition.holeExtraDepth, cbore);
+                    holeTools = append(holeTools, qCreatedBy(partId + "holeTool", EntityType.BODY));
+                }
+
+                // With a counterbore, the head sits on the counterbore floor instead of on the point.
+                if (cbore != undefined)
+                {
+                    cSys.origin = cSys.origin - cbore.depth * cSys.zAxis;
+                }
                 buildPart(context, partId, part, cSys, definition.cosmeticThreads);
+            }
+        }
+
+        if (cutHoles)
+        {
+            cutScrewHoles(context, id, qUnion(holeTools), definition.holeTargets);
+            if (cboreTooSmall)
+            {
+                reportFeatureWarning(context, id, "The counterbore is narrower than the screw head.");
             }
         }
 
         const itemName = definition.item == KitItem.KIT ? "M2-M4 screw kit" : parts[0].name;
         setFeatureComputedParameter(context, id, { "name" : "itemName", "value" : itemName });
-    });
+    }, { "cutHoles" : false, "counterbore" : false, "cboreExact" : false,
+            "headPosition" : ScrewHeadPosition.BELOW });
 
 // Returns the list of parts to build at each location.
 function getPartList(definition is map) returns array
@@ -395,6 +519,89 @@ function extrudeProfile(context is Context, id is Id, thickness is number)
     opDeleteBodies(context, id + "cleanUp", {
                 "entities" : qCreatedBy(id + "profile", EntityType.BODY)
             });
+}
+
+// Returns the counterbore diameter and depth for one screw, or undefined if the head sits fully above the surface.
+function getScrewCounterbore(definition is map, dims is map)
+{
+    if (definition.cboreExact)
+    {
+        return { "diameter" : definition.cboreDiameter, "depth" : definition.cboreDepth };
+    }
+    if (definition.headPosition == ScrewHeadPosition.ABOVE)
+    {
+        return undefined;
+    }
+
+    var depth = dims.headHeight * millimeter;
+    if (definition.headPosition == ScrewHeadPosition.HALF)
+    {
+        depth = depth / 2;
+    }
+    else if (definition.headPosition == ScrewHeadPosition.BELOW)
+    {
+        depth = depth + definition.cboreDepthOffset;
+        if (depth < 0.001 * millimeter)
+        {
+            return undefined; // the offset lifts the whole head out, so it rests on the surface
+        }
+    }
+    return { "diameter" : dims.headDiameter * millimeter + definition.cboreDiameterOffset, "depth" : depth };
+}
+
+// Builds the solid that will be subtracted for one hole. It starts at the selected point and runs along -Z.
+// "cbore" is undefined for a plain hole; "holeDepth" is measured from the underside of the head.
+function buildScrewHoleTool(context is Context, id is Id, cSys is CoordSystem, holeDiameter is ValueWithUnits,
+    holeDepth is ValueWithUnits, cbore)
+{
+    const zero = 0 * millimeter;
+    const holeRadius = holeDiameter / 2;
+    var points = [vector(zero, zero)];
+    var bottom = -holeDepth;
+    if (cbore != undefined)
+    {
+        bottom = -cbore.depth - holeDepth;
+        points = append(points, vector(cbore.diameter / 2, zero));
+        points = append(points, vector(cbore.diameter / 2, -cbore.depth));
+        points = append(points, vector(holeRadius, -cbore.depth));
+    }
+    else
+    {
+        points = append(points, vector(holeRadius, zero));
+    }
+    points = append(points, vector(holeRadius, bottom));
+    points = append(points, vector(zero, bottom));
+    points = append(points, vector(zero, zero));
+
+    // Half profile containing the hole axis: sketch X = local X, sketch Y = local Z.
+    const profile = newSketchOnPlane(context, id + "holeSketch", {
+                "sketchPlane" : plane(cSys.origin, -yAxis(cSys), cSys.xAxis)
+            });
+    skPolyline(profile, "outline", { "points" : points });
+    skSolve(profile);
+
+    opRevolve(context, id + "holeTool", {
+                "entities" : qSketchRegion(id + "holeSketch"),
+                "axis" : line(cSys.origin, cSys.zAxis),
+                "angleForward" : 360 * degree
+            });
+    opDeleteBodies(context, id + "holeToolCleanUp", { "entities" : qCreatedBy(id + "holeSketch", EntityType.BODY) });
+}
+
+// Subtracts all the hole tools, and warns if they missed the selected parts.
+function cutScrewHoles(context is Context, id is Id, tools is Query, targets is Query)
+{
+    const volumeBefore = evVolume(context, { "entities" : targets });
+    opBoolean(context, id + "holeCut", {
+                "tools" : tools,
+                "targets" : targets,
+                "operationType" : BooleanOperationType.SUBTRACTION
+            });
+    const volumeAfter = evVolume(context, { "entities" : targets });
+    if (volumeBefore - volumeAfter < 0.01 * millimeter ^ 3)
+    {
+        reportFeatureWarning(context, id, "No material was removed. Try flipping the direction or check the selected parts.");
+    }
 }
 
 // Marks the cylinder of the given diameter as threaded. This is display only and adds no geometry.
