@@ -120,7 +120,7 @@ const PILOT_ADJUSTMENT_BOUNDS = { (millimeter) : [-0.5, 0, 1] } as LengthBoundSp
 // Extra pilot hole depth below the point of the screw.
 const PILOT_EXTRA_DEPTH_BOUNDS = { (millimeter) : [0, 0, 100] } as LengthBoundSpec;
 // Counterbore size: added to the head diameter and head height, or entered exactly.
-const MICRO_CBORE_DIAMETER_OFFSET_BOUNDS = { (millimeter) : [0, 0.5, 50] } as LengthBoundSpec;
+const MICRO_CBORE_DIAMETER_OFFSET_BOUNDS = { (millimeter) : [0, 0.2, 50] } as LengthBoundSpec;
 // A negative depth offset lets the head stick out. The limit is the tallest head in the kit.
 const MICRO_CBORE_DEPTH_OFFSET_BOUNDS = { (millimeter) : [-1, 0.5, 100] } as LengthBoundSpec;
 const MICRO_CBORE_DIAMETER_BOUNDS = { (millimeter) : [0.5, 3, 100] } as LengthBoundSpec;
